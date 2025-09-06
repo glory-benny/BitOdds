@@ -323,3 +323,107 @@
     next-market-id: (var-get next-market-id),
   }
 )
+
+;; Settle Market with Oracle Price
+;; Finalizes market outcomes using verified price data
+(define-public (settle-market
+    (market-id uint)
+    (closing-price uint)
+  )
+  (let ((market (unwrap! (map-get? prediction-markets market-id) ERR-NOT-FOUND)))
+    ;; Oracle authorization
+    (asserts! (is-eq tx-sender (var-get oracle-address)) ERR-UNAUTHORIZED)
+
+    ;; Settlement timing validation
+    (asserts! (>= stacks-block-height (get end-height market)) ERR-MARKET-PENDING)
+    (asserts! (not (get is-settled market)) ERR-ALREADY-SETTLED)
+    (asserts! (> closing-price u0) ERR-INVALID-INPUT)
+
+    ;; Update market with final price
+    (map-set prediction-markets market-id
+      (merge market {
+        closing-price: closing-price,
+        is-settled: true,
+      })
+    )
+    (ok true)
+  )
+)
+
+;; PARTICIPANT OPERATIONS
+
+;; Submit Price Prediction
+;; Allows users to stake STX on Bitcoin price direction
+(define-public (submit-prediction
+    (market-id uint)
+    (direction (string-ascii 4))
+    (stake-amount uint)
+  )
+  (let (
+      (market (unwrap! (map-get? prediction-markets market-id) ERR-NOT-FOUND))
+      (current-height stacks-block-height)
+    )
+    ;; Market timing validation
+    (asserts!
+      (and
+        (>= current-height (get start-height market))
+        (< current-height (get end-height market))
+      )
+      ERR-MARKET-EXPIRED
+    )
+
+    ;; Input validation
+    (asserts! (or (is-eq direction "bull") (is-eq direction "bear"))
+      ERR-INVALID-POSITION
+    )
+    (asserts! (>= stake-amount (var-get minimum-position)) ERR-INVALID-INPUT)
+    (asserts! (<= stake-amount (stx-get-balance tx-sender))
+      ERR-INSUFFICIENT-FUNDS
+    )
+
+    ;; Execute stake transfer
+    (try! (stx-transfer? stake-amount tx-sender (as-contract tx-sender)))
+
+    ;; Record participant position
+    (map-set participant-positions {
+      market-id: market-id,
+      participant: tx-sender,
+    } {
+      direction: direction,
+      amount: stake-amount,
+      rewards-claimed: false,
+    })
+
+    ;; Update market liquidity pools
+    (map-set prediction-markets market-id
+      (merge market {
+        bull-pool: (if (is-eq direction "bull")
+          (+ (get bull-pool market) stake-amount)
+          (get bull-pool market)
+        ),
+        bear-pool: (if (is-eq direction "bear")
+          (+ (get bear-pool market) stake-amount)
+          (get bear-pool market)
+        ),
+      })
+    )
+    (ok true)
+  )
+)
+
+;; Claim Prediction Rewards
+;; Distributes proportional rewards to winning participants
+(define-public (claim-rewards (market-id uint))
+  (let (
+      (market (unwrap! (map-get? prediction-markets market-id) ERR-NOT-FOUND))
+      (position (unwrap!
+        (map-get? participant-positions {
+          market-id: market-id,
+          participant: tx-sender,
+        })
+        ERR-NOT-FOUND
+      ))
+    )
+    ;; Claim eligibility validation
+    (asserts! (get is-settled market) ERR-MARKET-INACTIVE)
+    (asserts! (not (get rewards-claimed position)) ERR-REWARDS-CLAIMED)
