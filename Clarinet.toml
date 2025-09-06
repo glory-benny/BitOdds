@@ -1,6 +1,6 @@
 [project]
 name = 'BitOdds'
-description = ''
+description = 'Decentralized Bitcoin Price Discovery Engine - A sophisticated prediction market built on Stacks'
 authors = []
 telemetry = true
 cache_dir = './.cache'
